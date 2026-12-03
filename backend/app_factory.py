@@ -13,6 +13,15 @@ FRONTEND = Path(os.environ.get("TEAPILE_FRONTEND") or str(Path(__file__).resolve
 PAGE_SLUGS = ['leaves', 'piles', 'turns', 'climates', 'moistures', 'judges', 'drystores', 'blends']
 
 
+def _query_text(name: str) -> str:
+    """bottle 0.13 的 query 按 latin1 解百分号，中文批号会变乱码；这里回正为 UTF-8。"""
+    raw = request.query.get(name) or ""
+    try:
+        return raw.encode("latin1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return raw
+
+
 def create_app() -> Bottle:
     ensure_users()
     seed_data()
@@ -50,12 +59,18 @@ def create_app() -> Bottle:
     @app.get("/api/gate/snapshot")
     def api_snapshot():
         require_login()
-        return pile_gate.snapshot(request.query.get("pile_no") or "")
+        return pile_gate.snapshot(_query_text("pile_no"))
 
     @app.get("/api/gate/triage")
     def api_triage():
         require_login()
         return pile_gate.triage()
+
+    @app.get("/api/judges/<pile_no>/detail")
+    def api_judge_detail(pile_no):
+        require_login()
+        from services import judge_svc as svc
+        return svc.detail_for_pile(pile_no)
 
     @app.get("/api/gate/board")
     def api_board():

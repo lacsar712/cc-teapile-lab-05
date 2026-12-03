@@ -30,6 +30,12 @@
         const pile = document.getElementById("cross-pile").value.trim();
         const out = await TP.get("/api/gate/snapshot?pile_no=" + encodeURIComponent(pile));
         document.getElementById("cross-out").textContent = JSON.stringify(out, null, 2);
+        const mbox = document.getElementById("moisture-detail");
+        if (mbox && out.moisture) {
+          const tested = (out.moisture.status === "达标" || out.moisture.status === "未达标");
+          mbox.innerHTML = `<p><span class="chip ${tested ? "ok" : "warn"}">${out.moisture.status}</span>` +
+            (tested ? "已测" : "水分未测，不得判发酵终点") + "</p>";
+        }
         const readyBox = document.getElementById("readiness-box");
         if (readyBox) TP.renderReadiness(readyBox, out.readiness);
       } catch (ex) {

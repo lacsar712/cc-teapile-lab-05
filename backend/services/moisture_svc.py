@@ -84,6 +84,49 @@ def search_keyword(kw: str) -> list[dict[str, Any]]:
     return [r for r in rows if kw in "|".join(str(v) for v in r.values())]
 
 
+def tested_states() -> set[str]:
+    """「已测」口径：只有真正测过水分才算，未测/空值一律剔出。"""
+    return {"达标", "未达标"}
+
+
+def measured_ids(pile_no: str) -> list[int]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id FROM moisture_test WHERE pile_no=? AND status IN ('达标','未达标') "
+            "ORDER BY id",
+            (pile_no,),
+        ).fetchall()
+    return [int(r["id"]) for r in rows]
+
+
+def latest(pile_no: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        r = conn.execute(
+            "SELECT * FROM moisture_test WHERE pile_no=? ORDER BY id DESC LIMIT 1",
+            (pile_no,),
+        ).fetchone()
+    return dict(r) if r else None
+
+
+def detail_for_pile(pile_no: str) -> dict[str, Any]:
+    """水分抽检详情：对同一批把测态、最新结论、已测集合一次读出。"""
+    row = latest(pile_no)
+    status = str(row["status"]) if row and row["status"] else None
+    tested = status in tested_states()
+    ids = measured_ids(pile_no)
+    return {
+        "pile_no": pile_no,
+        "latest": row,
+        "latest_status": status,
+        "tested": tested,
+        "measured_ids": ids,
+        "measured_count": len(ids),
+        "detail_zh": (
+            "已测 " + f"{len(ids)} 次" if tested else "水分未测，不得判发酵终点"
+        ),
+    }
+
+
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}

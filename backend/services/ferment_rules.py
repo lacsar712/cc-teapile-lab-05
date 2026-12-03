@@ -47,7 +47,12 @@ def readiness_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     judge_ok, judge_msg = can_judge_endpoint(_st(moisture), _st(turn), _st(climate))
     checks.append({"code": "judge_endpoint", "title": "可否判终点", "ok": judge_ok, "detail": judge_msg})
 
-    dry_ok, dry_msg = can_dry_store(_st(judge), _st(judge, "rank"))
+    # 跨表联剔：终点行若挂在「水分未测」上（旧账假绿），不得解锁出堆干仓。
+    moisture_tested = _st(moisture) in ("达标", "未达标")
+    if _st(judge) == "已达终点" and not moisture_tested:
+        dry_ok, dry_msg = False, "终点行挂在水分未测上，不得出堆干仓（联剔）"
+    else:
+        dry_ok, dry_msg = can_dry_store(_st(judge), _st(judge, "rank"))
     checks.append({"code": "dry_store", "title": "可否出堆干仓", "ok": dry_ok, "detail": dry_msg})
 
     seal_ok, seal_msg = can_seal_blend(_st(store), _st(judge), _st(blend))

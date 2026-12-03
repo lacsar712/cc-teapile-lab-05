@@ -77,6 +77,27 @@ def ensure_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
         conn.commit()
+        _ensure_endpoint_index(conn)
+
+
+def _ensure_endpoint_index(conn: sqlite3.Connection) -> None:
+    """同批「已达终点」只许一条：可用部分唯一索引兜底。
+
+    旧库若已有重复行，唯一索引建不起来；此时退为普通索引并在联读里报
+    「同批终点重复」，不静默删数据。
+    """
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_ferment_endpoint "
+            "ON ferment_judge(pile_no) WHERE status='已达终点'"
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_ferment_endpoint "
+            "ON ferment_judge(pile_no) WHERE status='已达终点'"
+        )
+        conn.commit()
 
 
 def audit(table: str, row_id: int, action: str, detail: str, actor: str) -> None:

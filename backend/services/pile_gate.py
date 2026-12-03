@@ -42,7 +42,70 @@ def snapshot(pile_no: str) -> dict[str, Any]:
         "turn_count": int(turn_count or 0),
     }
     snap["readiness"] = readiness_from_snapshot(snap)
+    snap["judge_endpoint_reconcile"] = _endpoint_reconcile(snap)
+    snap["endpoint_ref"] = _endpoint_ref(snap)
     return snap
+
+
+def _endpoint_reconcile(snap: dict[str, Any]) -> dict[str, Any]:
+    """终点对账灯：只按实读测态/翻堆/温湿点灯，未测不得涂绿。"""
+    moisture_status = (snap.get("moisture") or {}).get("status")
+    turn_status = (snap.get("turn") or {}).get("status")
+    climate_status = (snap.get("climate") or {}).get("status")
+    tested = moisture_status in ("达标", "未达标")
+    turn_ok = turn_status == "已翻"
+    climate_ok = climate_status == "已巡"
+    can_judge = bool(tested and turn_ok and climate_ok)
+    cells = [
+        {
+            "code": "judge_moisture",
+            "title": "水分",
+            "ok": bool(tested),
+            "value": moisture_status or "未测",
+            "detail": "已测" if tested else "水分未测，不得判发酵终点",
+        },
+        {
+            "code": "judge_turn",
+            "title": "翻堆",
+            "ok": bool(turn_ok),
+            "value": turn_status or "无",
+            "detail": "已翻" if turn_ok else "翻堆未齐",
+        },
+        {
+            "code": "judge_climate",
+            "title": "温湿",
+            "ok": bool(climate_ok),
+            "value": climate_status or "无",
+            "detail": "已巡" if climate_ok else "温湿未巡",
+        },
+    ]
+    return {
+        "pile_no": snap.get("pile_no"),
+        "moisture_status": moisture_status or "未测",
+        "moisture_tested": bool(tested),
+        "can_judge": can_judge,
+        "light": "可判" if can_judge else "不可判",
+        "cells": cells,
+    }
+
+
+def _endpoint_ref(snap: dict[str, Any]) -> dict[str, Any]:
+    """终点读引用拆两轨：未测待判（未测/空白）与已达终点互不混算。"""
+    moisture_status = (snap.get("moisture") or {}).get("status")
+    tested = moisture_status in ("达标", "未达标")
+    judge_status = (snap.get("judge") or {}).get("status")
+    reached = judge_status == "已达终点"
+    return {
+        "pile_no": snap.get("pile_no"),
+        "untested_pending": not tested,
+        "reached_endpoint": reached,
+        "valid_endpoint": bool(reached and tested),
+        "mismatch_zh": (
+            "终点行挂在水分未测上（旧账假绿），联读按未测轨处理"
+            if reached and not tested
+            else None
+        ),
+    }
 
 
 def triage() -> dict[str, Any]:

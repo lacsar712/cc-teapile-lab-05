@@ -7,6 +7,37 @@ from typing import Any
 from db import audit, connect, now_iso
 
 
+class EndpointGateError(ValueError):
+    """终点闸口拒绝：拒因须停在终点详情，供终点页回刷。"""
+
+
+def _assert_endpoint_allowed(conn, pile_no: str) -> None:
+    """落「已达终点」前联读水分测态：未测一律拒。
+
+    拒因文案与 pile_gate 阻断一行同口径，便于终点页直接回刷。
+    """
+    row = conn.execute(
+        "SELECT status FROM moisture_test WHERE pile_no=? ORDER BY id DESC LIMIT 1",
+        (pile_no,),
+    ).fetchone()
+    status = str(row["status"]) if row and row["status"] else None
+    if status not in ("达标", "未达标"):
+        raise EndpointGateError("水分未测，不得判发酵终点")
+
+
+def _assert_single_endpoint(conn, pile_no: str, exclude_id: int | None = None) -> None:
+    sql = "SELECT id FROM ferment_judge WHERE pile_no=? AND status='已达终点'"
+    args: list[Any] = [pile_no]
+    if exclude_id is not None:
+        sql += " AND id<>?"
+        args.append(exclude_id)
+    hit = conn.execute(sql + " LIMIT 1", tuple(args)).fetchone()
+    if hit:
+        raise EndpointGateError(
+            f"同批「已达终点」只许一条，已存在 id={hit['id']}，本次判官不得再落"
+        )
+
+
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM ferment_judge ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
@@ -44,12 +75,26 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['judge_no', 'pile_no', 'score', 'rank', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
+    is_endpoint = str(data.get("status") or "") == "已达终点"
     with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO ferment_judge (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
+        if is_endpoint:
+            # 先取写锁再复核：两名判官同时落「已达终点」时，后到者必见前者已提交。
+            conn.execute("BEGIN IMMEDIATE")
+            _assert_endpoint_allowed(conn, str(data["pile_no"]))
+            _assert_single_endpoint(conn, str(data["pile_no"]))
+        try:
+            cur = conn.execute(
+                "INSERT INTO ferment_judge (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            if is_endpoint and ("uq_ferment_endpoint" in str(e) or "UNIQUE" in str(e).upper()):
+                raise EndpointGateError(
+                    "同批「已达终点」只许一条，并发争用仅一路可落"
+                ) from None
+            raise
         item_id = int(cur.lastrowid)
     audit("ferment_judge", item_id, "create", "发酵终点写入", actor)
     item = get_item(item_id)
@@ -66,17 +111,62 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    is_endpoint = status == "已达终点"
     with connect() as conn:
-        conn.execute(
-            "UPDATE ferment_judge SET status=?, updated_at=? WHERE id=?",
-            (status, now_iso(), item_id),
-        )
-        conn.commit()
+        if is_endpoint:
+            conn.execute("BEGIN IMMEDIATE")
+            _assert_endpoint_allowed(conn, str(old.get("pile_no") or ""))
+            _assert_single_endpoint(conn, str(old.get("pile_no") or ""), exclude_id=item_id)
+        try:
+            conn.execute(
+                "UPDATE ferment_judge SET status=?, updated_at=? WHERE id=?",
+                (status, now_iso(), item_id),
+            )
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            if is_endpoint and ("uq_ferment_endpoint" in str(e) or "UNIQUE" in str(e).upper()):
+                raise EndpointGateError(
+                    "同批「已达终点」只许一条，并发争用仅一路可落"
+                ) from None
+            raise
     audit("ferment_judge", item_id, "status", transition_note("ferment_judge", str(old.get("status")), status), actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("记录不存在")
     return item
+
+
+def endpoint_rows(pile_no: str) -> list[dict[str, Any]]:
+    """同批「已达终点」行；正常恰一条，多出即旧账重复须报。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM ferment_judge WHERE pile_no=? AND status='已达终点' ORDER BY id",
+            (pile_no,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def detail_for_pile(pile_no: str) -> dict[str, Any]:
+    """终点详情：已测集合 + 终点行数联读，供终点页拒因回刷。"""
+    from services import moisture_svc
+
+    moist = moisture_svc.detail_for_pile(pile_no)
+    endpoints = endpoint_rows(pile_no)
+    return {
+        "pile_no": pile_no,
+        "moisture_status": moist["latest_status"],
+        "moisture_tested": moist["tested"],
+        "measured_ids": moist["measured_ids"],
+        "endpoint_count": len(endpoints),
+        "endpoint_rows": endpoints,
+        "duplicate_endpoint": len(endpoints) > 1,
+        "refusal_zh": (
+            None
+            if moist["tested"]
+            else "水分未测，不得判发酵终点"
+        ),
+    }
 
 
 def search_keyword(kw: str) -> list[dict[str, Any]]:
